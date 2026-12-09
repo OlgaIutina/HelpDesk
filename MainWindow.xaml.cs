@@ -1,8 +1,8 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Windows;
 using HelpDesk.Core;
 using Db = HelpDesk.App.Models;
-
 
 namespace HelpDesk.App
 {
@@ -14,82 +14,108 @@ namespace HelpDesk.App
         private readonly EfEquipmentRepository _equipmentRepo;
         private readonly TicketService _ticketService;
 
-        private List<Ticket> _allTickets = new();
+        private List<Ticket> _allTickets = new List<Ticket>();
+        private List<Employee> _activeEmployees = new List<Employee>();
 
         public MainWindow()
         {
             InitializeComponent();
-
             _db = new Db.DBContext();
             _ticketRepo = new EfTicketRepository(_db);
             _employeeRepo = new EfEmployeeRepository(_db);
             _equipmentRepo = new EfEquipmentRepository(_db);
             _ticketService = new TicketService(_ticketRepo, _employeeRepo, _equipmentRepo);
 
-            InitComboBoxes();
-            Loaded += async (_, _) => await ReloadAllAsync();
+            FillComboBoxes();
+            Loaded += Window_Loaded;
         }
 
-        private void InitComboBoxes()
-        {
-            var statuses = Enum.GetValues<Status>();
-            var priorities = Enum.GetValues<Priority>();
-
-            FilterStatusBox.Items.Add("Все");
-            foreach (var s in statuses) FilterStatusBox.Items.Add(s);
-            FilterStatusBox.SelectedIndex = 0;
-
-            FilterPriorityBox.Items.Add("Все");
-            foreach (var p in priorities) FilterPriorityBox.Items.Add(p);
-            FilterPriorityBox.SelectedIndex = 0;
-
-            NewStatusBox.ItemsSource = statuses;
-            NewStatusBox.SelectedIndex = 0;
-
-            CreatePriorityBox.ItemsSource = priorities;
-            CreatePriorityBox.SelectedItem = Priority.Normal;
-        }
-
-        private async Task ReloadAllAsync()
+        private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
             try
             {
-                _allTickets = await _ticketRepo.GetAllAsync();
-                TicketsGrid.ItemsSource = _allTickets;
-
-                var employees = await _employeeRepo.GetAllActiveAsync();
-                EmployeesGrid.ItemsSource = employees;
-                FilterAssigneeBox.ItemsSource = employees;
-                AssignEmployeeBox.ItemsSource = employees;
-                CreateAuthorBox.ItemsSource = employees;
-                if (employees.Count > 0) CreateAuthorBox.SelectedIndex = 0;
-
-                var equipment = await _equipmentRepo.GetAllActiveAsync();
-                CreateEquipmentBox.ItemsSource = equipment;
-                if (equipment.Count > 0) CreateEquipmentBox.SelectedIndex = 0;
-
-                await RefreshReportsAsync();
+                await ReloadAll();
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Ошибка загрузки данных из БД: {ex.Message}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show("Ошибка загрузки: " + ex.Message);
             }
+        }
+
+        private void FillComboBoxes()
+        {
+            FilterStatusBox.Items.Add("Все");
+            foreach (Status s in Enum.GetValues(typeof(Status)))
+            {
+                FilterStatusBox.Items.Add(s);
+            }
+            FilterStatusBox.SelectedIndex = 0;
+
+            FilterPriorityBox.Items.Add("Все");
+            foreach (Priority p in Enum.GetValues(typeof(Priority)))
+            {
+                FilterPriorityBox.Items.Add(p);
+            }
+            FilterPriorityBox.SelectedIndex = 0;
+
+            NewStatusBox.ItemsSource = Enum.GetValues(typeof(Status));
+            NewStatusBox.SelectedIndex = 0;
+
+            CreatePriorityBox.ItemsSource = Enum.GetValues(typeof(Priority));
+            CreatePriorityBox.SelectedIndex = 0;
+        }
+
+        private async System.Threading.Tasks.Task ReloadAll()
+        {
+            _allTickets = await _ticketRepo.GetAllAsync();
+            TicketsGrid.ItemsSource = _allTickets;
+
+            _activeEmployees = await _employeeRepo.GetAllActiveAsync();
+            EmployeesGrid.ItemsSource = _activeEmployees;
+            FilterAssigneeBox.ItemsSource = _activeEmployees;
+            AssignEmployeeBox.ItemsSource = _activeEmployees;
+            CreateAuthorBox.ItemsSource = _activeEmployees;
+
+            if (_activeEmployees.Count > 0)
+            {
+                CreateAuthorBox.SelectedIndex = 0;
+            }
+
+            var equipment = await _equipmentRepo.GetAllActiveAsync();
+            CreateEquipmentBox.ItemsSource = equipment;
+            if (equipment.Count > 0)
+            {
+                CreateEquipmentBox.SelectedIndex = 0;
+            }
+
+            ApplyFilters();
         }
 
         private void ApplyFilters_Click(object sender, RoutedEventArgs e)
         {
-            IEnumerable<Ticket> query = _allTickets;
+            ApplyFilters();
+        }
 
-            if (FilterStatusBox.SelectedItem is Status st)
-                query = query.Where(t => t.Status == st);
-
-            if (FilterPriorityBox.SelectedItem is Priority pr)
-                query = query.Where(t => t.Priority == pr);
-
-            if (FilterAssigneeBox.SelectedItem is Employee emp)
-                query = query.Where(t => t.AssigneeId == emp.Id);
-
-            TicketsGrid.ItemsSource = query.ToList();
+        private void ApplyFilters()
+        {
+            List<Ticket> result = new List<Ticket>();
+            foreach (Ticket t in _allTickets)
+            {
+                if (FilterStatusBox.SelectedItem is Status status)
+                {
+                    if (t.Status != status) continue;
+                }
+                if (FilterPriorityBox.SelectedItem is Priority priority)
+                {
+                    if (t.Priority != priority) continue;
+                }
+                if (FilterAssigneeBox.SelectedItem is Employee emp)
+                {
+                    if (t.AssigneeId != emp.Id) continue;
+                }
+                result.Add(t);
+            }
+            TicketsGrid.ItemsSource = result;
         }
 
         private void ResetFilters_Click(object sender, RoutedEventArgs e)
@@ -104,37 +130,43 @@ namespace HelpDesk.App
         {
             try
             {
-                if (CreateAuthorBox.SelectedItem is not Employee author ||
-                    CreateEquipmentBox.SelectedItem is not Equipment eq ||
-                    CreatePriorityBox.SelectedItem is not Priority priority)
+                Employee author = CreateAuthorBox.SelectedItem as Employee;
+                Equipment eq = CreateEquipmentBox.SelectedItem as Equipment;
+
+                if (author == null || eq == null || CreatePriorityBox.SelectedItem == null)
                 {
-                    MessageBox.Show("Выберите автора, оборудование и приоритет.", "Внимание", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show("Выберите автора, оборудование и приоритет.");
+                    return;
+                }
+                if (CreateTitleBox.Text.Trim() == "")
+                {
+                    MessageBox.Show("Введите заголовок заявки.");
                     return;
                 }
 
-                var ticket = new Ticket
-                {
-                    AuthorId = author.Id,
-                    EquipmentId = eq.Id,
-                    Title = CreateTitleBox.Text,
-                    Description = CreateDescriptionBox.Text,
-                    Priority = priority
-                };
+                // Создаем объект из Core
+                Ticket ticket = new Ticket();
+                ticket.AuthorId = author.Id;
+                ticket.EquipmentId = eq.Id;
+                ticket.Title = CreateTitleBox.Text.Trim();
+                ticket.Description = CreateDescriptionBox.Text.Trim();
+                ticket.Priority = (Priority)CreatePriorityBox.SelectedItem;
+                ticket.Status = Status.New;
 
                 int id = await _ticketService.CreateTicketAsync(ticket);
-                MessageBox.Show($"Заявка №{id} успешно создана!", "Успех", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("Заявка №" + id + " создана.");
 
                 CreateTitleBox.Clear();
                 CreateDescriptionBox.Clear();
-                await ReloadAllAsync();
+                await ReloadAll();
             }
             catch (DomainException ex)
             {
-                MessageBox.Show(ex.Message, "Ошибка валидации", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(ex.Message);
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Системная ошибка: {ex.Message}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show("Ошибка: " + ex.Message);
             }
         }
 
@@ -142,21 +174,40 @@ namespace HelpDesk.App
         {
             try
             {
-                if (TicketsGrid.SelectedItem is not Ticket selected)
+                Ticket selected = TicketsGrid.SelectedItem as Ticket;
+                if (selected == null)
                 {
-                    MessageBox.Show("Выберите заявку в таблице.", "Внимание", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show("Выберите заявку в таблице.");
+                    return;
+                }
+                if (!(NewStatusBox.SelectedItem is Status newStatus))
+                {
+                    MessageBox.Show("Выберите новый статус.");
+                    return;
+                }
+                if (_activeEmployees.Count == 0)
+                {
+                    MessageBox.Show("В системе нет сотрудников.");
                     return;
                 }
 
-                var newStatus = (Status)NewStatusBox.SelectedItem;
-                await _ticketService.ChangeStatusAsync(selected.Id, newStatus, changedBy: 1);
+                int changedBy = _activeEmployees[0].Id;
+                await _ticketService.ChangeStatusAsync(selected.Id, newStatus, changedBy);
 
-                MessageBox.Show($"Статус заявки №{selected.Id} изменён на {newStatus}.", "Успех", MessageBoxButton.OK, MessageBoxImage.Information);
-                await ReloadAllAsync();
+                MessageBox.Show("Статус заявки №" + selected.Id + " изменён на " + newStatus + ".");
+                await ReloadAll();
             }
-            catch (Exception ex) when (ex is DomainException or NotFoundException)
+            catch (DomainException ex)
             {
-                MessageBox.Show(ex.Message, "Операция отклонена", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(ex.Message);
+            }
+            catch (NotFoundException ex)
+            {
+                MessageBox.Show(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Ошибка: " + ex.Message);
             }
         }
 
@@ -164,19 +215,30 @@ namespace HelpDesk.App
         {
             try
             {
-                if (TicketsGrid.SelectedItem is not Ticket selected || AssignEmployeeBox.SelectedItem is not Employee emp)
+                Ticket selected = TicketsGrid.SelectedItem as Ticket;
+                Employee emp = AssignEmployeeBox.SelectedItem as Employee;
+
+                if (selected == null || emp == null)
                 {
-                    MessageBox.Show("Выберите заявку и исполнителя.", "Внимание", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show("Выберите заявку и исполнителя.");
                     return;
                 }
 
                 await _ticketService.AssignExecutorAsync(selected.Id, emp.Id);
-                MessageBox.Show($"Исполнитель {emp.FullName} назначен на заявку №{selected.Id}.", "Успех", MessageBoxButton.OK, MessageBoxImage.Information);
-                await ReloadAllAsync();
+                MessageBox.Show("Исполнитель " + emp.FullName + " назначен на заявку №" + selected.Id + ".");
+                await ReloadAll();
             }
-            catch (Exception ex) when (ex is DomainException or NotFoundException)
+            catch (DomainException ex)
             {
-                MessageBox.Show(ex.Message, "Операция отклонена", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(ex.Message);
+            }
+            catch (NotFoundException ex)
+            {
+                MessageBox.Show(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Ошибка: " + ex.Message);
             }
         }
 
@@ -184,36 +246,57 @@ namespace HelpDesk.App
         {
             try
             {
-                if (EmployeesGrid.SelectedItem is not Employee emp)
+                Employee emp = EmployeesGrid.SelectedItem as Employee;
+                if (emp == null)
                 {
-                    MessageBox.Show("Выберите сотрудника в таблице.", "Внимание", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show("Выберите сотрудника в таблице.");
                     return;
                 }
 
                 await _ticketService.SoftDeleteEmployeeAsync(emp.Id);
-                MessageBox.Show($"Сотрудник {emp.FullName} помечен как удалённый.", "Успех", MessageBoxButton.OK, MessageBoxImage.Information);
-                await ReloadAllAsync();
+                MessageBox.Show("Сотрудник " + emp.FullName + " помечен как удалённый.");
+                await ReloadAll();
             }
-            catch (Exception ex) when (ex is DomainException or NotFoundException)
+            catch (DomainException ex)
             {
-                MessageBox.Show(ex.Message, "Удаление запрещено", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(ex.Message);
+            }
+            catch (NotFoundException ex)
+            {
+                MessageBox.Show(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Ошибка: " + ex.Message);
             }
         }
 
-        private async void RefreshReports_Click(object sender, RoutedEventArgs e) => await RefreshReportsAsync();
-
-        private async Task RefreshReportsAsync()
+        private async void RefreshReports_Click(object sender, RoutedEventArgs e)
         {
-            
+            try
+            {
+                await LoadReports();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Ошибка отчёта: " + ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task LoadReports()
+        {
             var stats = await _ticketService.GetStatisticsAsync();
             var overdue = await _ticketService.GetOverdueTicketsAsync();
 
-            var byStatusText = string.Join(", ", stats.CountByStatus.Select(kv => $"{kv.Key}: {kv.Value}"));
-            ReportSummaryText.Text =
-                $"Заявок по статусам: {byStatusText}\n" +
-                $"Среднее время решения: {stats.AverageResolutionHours} ч.\n" +
-                $"Всего просрочено (SLA): {stats.OverdueCount}";
+            string byStatus = "";
+            foreach (var pair in stats.CountByStatus)
+            {
+                byStatus = byStatus + pair.Key + ": " + pair.Value + "; ";
+            }
 
+            ReportSummaryText.Text = "Заявок по статусам: " + byStatus + "\n" +
+                                     "Среднее время решения: " + stats.AverageResolutionHours + " ч.\n" +
+                                     "Всего просрочено (SLA): " + stats.OverdueCount;
             OverdueGrid.ItemsSource = overdue;
         }
     }
